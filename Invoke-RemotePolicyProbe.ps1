@@ -1,76 +1,85 @@
-# Invoke-RemotePolicyProbe.ps1 - CyberOps Route 2 Compliance Audit
-$Targets = @("10.120.148.208", "MEMBER1_IP", "MEMBER2_IP", "MEMBER4_IP")
-$Ports   = @(80, 3389, 22, 8291)
-$AuditResults = @()
+# Invoke-RemotePolicyProbe.ps1
+# Remote Policy Probe for all 4 group laptops over WinRM (Port 5985)
 
-$MyIPs = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike "127.*" }).IPAddress
+$Targets = @(
+    "10.120.148.208",  # Controller (Your Laptop)
+    "10.120.148.132",  # Laptop A
+    "10.120.148.237",  # Laptop C
+    "10.120.136.174"   # Laptop B
+)
 
-foreach ($IP in $Targets) {
-    Write-Host "`n[*] Probing target: $IP..." -ForegroundColor Cyan
-    $IsOnline = Test-Connection -ComputerName $IP -Count 1 -Quiet
+Write-Host "Enter credentials for LabAdmin (the account created in Question 3):" -ForegroundColor Cyan
+$Cred = Get-Credential -UserName "LabAdmin" -Message "Enter LabAdmin password for remote laptops"
 
-    # 1. Port Scan Matrix (80, 3389, 22, 8291)
-    $PortStatus = [ordered]@{}
-    foreach ($Port in $Ports) {
-        $Tcp = Test-NetConnection -ComputerName $IP -Port $Port -WarningAction SilentlyContinue
-        $PortStatus["Port_$Port"] = if ($Tcp.TcpTestSucceeded) { "OPEN" } else { "CLOSED" }
+# Ensure TrustedHosts allows connecting to all IP targets
+Set-Item WSMan:\localhost\Client\TrustedHosts -Value "*" -Force | Out-Null
+
+$ProbeScriptBlock = {
+    $hostname = $env:COMPUTERNAME
+
+    # 1. Check LabAdmin user and Administrators group membership
+    $labAdmin = Get-LocalUser -Name "LabAdmin" -ErrorAction SilentlyContinue
+    $labAdminExists = [bool]$labAdmin
+    $isAdmin = $false
+    if ($labAdminExists) {
+        $admins = Get-LocalGroupMember -Group "Administrators" -ErrorAction SilentlyContinue
+        $isAdmin = [bool]($admins | Where-Object { $_.Name -like "*\LabAdmin" })
     }
 
-    # 2. Default fields
-    $OSBuild        = "Unreachable"
-    $RDPState       = $PortStatus["Port_3389"]
-    $FirewallStatus = "Unknown"
-    $DefragOutput   = "Skipped (Host offline or WinRM blocked)"
+    # 2. Check password & lockout policy (net accounts)
+    $netAccounts = (net accounts) -join "`n"
+    $minPwLen   = if ($netAccounts -match "Minimum password length:\s+(\d+)") { [int]$matches[1] } else { $null }
+    $maxPwAge   = if ($netAccounts -match "Maximum password age \(days\):\s+(\S+)") { $matches[1] } else { $null }
+    $lockThresh = if ($netAccounts -match "Lockout threshold:\s+(\S+)") { $matches[1] } else { $null }
 
-    if ($IsOnline) {
-        try {
-            if ($MyIPs -contains $IP) {
-                $os = Get-CimInstance Win32_OperatingSystem
-                $OSBuild = "$($os.Caption) (Build $($os.BuildNumber))"
-                $FirewallStatus = (Get-NetFirewallProfile | ForEach-Object { "$($_.Name):$($_.Enabled)" }) -join "; "
-                $DefragOutput = (defrag C: /U /V 2>&1 | Out-String).Trim()
-            } else {
-                $RemoteData = Invoke-Command -ComputerName $IP -ScriptBlock {
-                    $os = Get-CimInstance Win32_OperatingSystem
-                    $fw = (Get-NetFirewallProfile | ForEach-Object { "$($_.Name):$($_.Enabled)" }) -join "; "
-                    $defrag = defrag C: /U /V 2>&1 | Out-String
-                    [PSCustomObject]@{
-                        OSBuild  = "$($os.Caption) (Build $($os.BuildNumber))"
-                        Firewall = $fw
-                        Defrag   = $defrag.Trim()
-                    }
-                } -ErrorAction Stop
-                $OSBuild        = $RemoteData.OSBuild
-                $FirewallStatus = $RemoteData.Firewall
-                $DefragOutput   = $RemoteData.Defrag
-            }
-        } catch {
-            $DefragOutput = "WinRM Error: $($_.Exception.Message)"
-        }
-    }
+    # 3. Check current desktop wallpaper setting
+    $wallpaper = (Get-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "WallPaper" -ErrorAction SilentlyContinue).WallPaper
 
-    $AuditResults += [PSCustomObject]@{
-        TargetIP       = $IP
-        Online         = $IsOnline
-        OSBuild        = $OSBuild
-        RDP_3389_State = $RDPState
-        Ports          = $PortStatus
-        FirewallRules  = $FirewallStatus
-        DefragSummary  = $DefragOutput
-        Timestamp      = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    [PSCustomObject]@{
+        Hostname        = $hostname
+        LabAdminExists  = $labAdminExists
+        LabAdminIsAdmin = $isAdmin
+        MinPasswordLen  = $minPwLen
+        MaxPasswordAge  = $maxPwAge
+        LockoutThresh   = $lockThresh
+        Wallpaper       = $wallpaper
+        Timestamp       = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        Status          = "OK"
     }
 }
 
-# 3. Export Consolidated Compliance Audit Logs (JSON + TXT)
-$OutputDir = "C:\Temp"
-New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+$Results = @()
+$LocalIP = "10.120.148.208"
 
-$JsonPath = "$OutputDir\Compliance_Audit_Report.json"
-$TxtPath  = "$OutputDir\Compliance_Audit_Report.txt"
+foreach ($IP in $Targets) {
+    Write-Host "`nProbing $IP ..." -ForegroundColor Yellow
+    try {
+        if ($IP -eq $LocalIP) {
+            # Run locally on controller laptop to avoid self-WinRM issues
+            $res = & $ProbeScriptBlock
+        } else {
+            $res = Invoke-Command -ComputerName $IP -Credential $Cred -ScriptBlock $ProbeScriptBlock -ErrorAction Stop
+        }
+        $res | Add-Member -NotePropertyName "TargetIP" -NotePropertyValue $IP -Force
+        $Results += $res
+        Write-Host "  [SUCCESS] $($res.Hostname) | MinPwLen: $($res.MinPasswordLen) | Lockout: $($res.LockoutThresh) | LabAdmin: $($res.LabAdminExists)" -ForegroundColor Green
+    }
+    catch {
+        Write-Host "  [FAILED] $IP - $($_.Exception.Message)" -ForegroundColor Red
+        $Results += [PSCustomObject]@{
+            TargetIP  = $IP
+            Hostname  = "UNREACHABLE"
+            Status    = "ERROR: $($_.Exception.Message)"
+            Timestamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        }
+    }
+}
 
-$AuditResults | ConvertTo-Json -Depth 4 | Out-File -FilePath $JsonPath -Encoding UTF8
-$AuditResults | Format-List | Out-File -FilePath $TxtPath -Encoding UTF8
+# Display clean summary table
+Write-Host "`n=== REMOTE POLICY PROBE SUMMARY ===" -ForegroundColor Cyan
+$Results | Format-Table TargetIP, Hostname, LabAdminExists, LabAdminIsAdmin, MinPasswordLen, MaxPasswordAge, LockoutThresh, Status -AutoSize
 
-Write-Host "`n[+] Compliance Audit Complete!" -ForegroundColor Green
-Write-Host "    JSON Report: $JsonPath"
-Write-Host "    TXT Report : $TxtPath"
+# Export to JSON
+$OutFile = "$PWD\RemotePolicyProbe_Results.json"
+$Results | ConvertTo-Json -Depth 4 | Set-Content -Path $OutFile -Encoding UTF8
+Write-Host "Saved JSON results to: $OutFile" -ForegroundColor Green
