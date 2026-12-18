@@ -31,5 +31,4 @@ if (-not (Get-LocalUser -Name $Username -ErrorAction SilentlyContinue)) {
 }
 
 # (c) Enforce local account security policies
-net accounts /minpwlen:8 /maxpwage:90 /lockoutthreshold:5 | Out-Null
-Write-Host "[+] Local account policies enforced (minpwlen:8, maxpwage:90, lockout:5)." -ForegroundColor Green
+C:\Windows\System32\net.exe accounts /minpwlen:8 /maxpwage:90 /lockoutthreshold:5 | Out-NullWrite-Host "[+] Local account policies enforced (minpwlen:8, maxpwage:90, lockout:5)." -ForegroundColor Green
