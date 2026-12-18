@@ -1,9 +1,9 @@
-# Set-ClientPolicy.ps1 - CyberOps Route 1 Policy Enforcer (v1.0)
+# Set-ClientPolicy.ps1 - CyberOps Route 1 Policy Enforcer (v2.0)
 $ErrorActionPreference = "SilentlyContinue"
-$WallpaperUrl  = "https://raw.githubusercontent.com/sabih09/CyberOps-Route1-GPO/main/wallpaper1.jpg"
+$WallpaperUrl  = "https://raw.githubusercontent.com/sabih09/CyberOps-Route1-GPO/main/wallpaper2.jpg"
 $WallpaperPath = "C:\Windows\Temp\corporate_wallpaper.jpg"
 
-Write-Host "[*] Executing CyberOps Route 1 Policy (v1.0)..." -ForegroundColor Cyan
+Write-Host "[*] Executing CyberOps Route 1 Policy (v2.0)..." -ForegroundColor Cyan
 
 # (a) Download and apply corporate desktop wallpaper
 Invoke-WebRequest -Uri $WallpaperUrl -OutFile $WallpaperPath -UseBasicParsing
@@ -31,4 +31,5 @@ if (-not (Get-LocalUser -Name $Username -ErrorAction SilentlyContinue)) {
 }
 
 # (c) Enforce local account security policies
-C:\Windows\System32\net.exe accounts /minpwlen:8 /maxpwage:90 /lockoutthreshold:5 | Out-NullWrite-Host "[+] Local account policies enforced (minpwlen:8, maxpwage:90, lockout:5)." -ForegroundColor Green
+C:\Windows\System32\net.exe accounts /minpwlen:10 /maxpwage:90 /lockoutthreshold:5 | Out-Null
+Write-Host "[+] Local account policies enforced (minpwlen:10, maxpwage:90, lockout:5)." -ForegroundColor Green
